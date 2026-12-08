@@ -373,6 +373,16 @@ class OrbaxCheckpointer(BaseCheckpointer):
         skip_uncommitted_checkpoint: bool = True
         # Read only the latest checkpoint recorded in the tracker file if set to `True`
         read_latest_checkpoint_from_tracker_file: bool = False
+        # Defer directory creation and GCS file validations off the main thread.
+        # Both must be True (and skip_uncommitted_checkpoint=False) to remove sync GCS prep stalls.
+        create_directories_asynchronously: bool = False
+        skip_sync_file_validations: bool = False
+        # Replica-parallel & async D2H tuning options (orbax-checkpoint >= 0.12.13).
+        use_replica_parallel: bool = False
+        balance_arrays_across_replicas: bool = False
+        min_slice_bytes_for_replica_parallel: Optional[int] = None
+        max_replicas_for_replica_parallel: Optional[int] = None
+        copy_device_arrays_for_async_transfer: bool = False
 
     @classmethod
     def checkpoint_paths(cls, base_dir: str) -> List[str]:
@@ -390,14 +400,23 @@ class OrbaxCheckpointer(BaseCheckpointer):
         cfg: OrbaxCheckpointer.Config = self.config
         save_policy = cfg.save_policy.instantiate()
 
+        array_handler_kwargs = dict(
+            array_metadata_store=array_metadata_store_lib.Store(),
+            use_replica_parallel=cfg.use_replica_parallel,
+            balance_arrays_across_replicas=cfg.balance_arrays_across_replicas,
+            min_slice_bytes_for_replica_parallel=cfg.min_slice_bytes_for_replica_parallel,
+            max_replicas_for_replica_parallel=cfg.max_replicas_for_replica_parallel,
+            enable_write_sharding_file=False,
+        )
         if cfg.enable_single_replica_ckpt_restoring:
             array_handler = ocp.type_handlers.SingleReplicaArrayHandler(
                 replica_axis_index=cfg.replica_axis_index,
                 primary_replica_id=0,
-                array_metadata_store=array_metadata_store_lib.Store(),
-                use_replica_parallel=False,
-                enable_write_sharding_file=False,
+                **array_handler_kwargs,
             )
+            ocp.type_handlers.register_type_handler(jax.Array, array_handler, override=True)
+        elif cfg.use_replica_parallel or cfg.balance_arrays_across_replicas:
+            array_handler = ArrayHandler(**array_handler_kwargs)
             ocp.type_handlers.register_type_handler(jax.Array, array_handler, override=True)
 
         # self._eval_summaries will be set in save() and used by save_fn_with_summaries() to decide
@@ -453,7 +472,10 @@ class OrbaxCheckpointer(BaseCheckpointer):
                 enable_background_delete=True,
                 async_options=ocp.options.AsyncOptions(
                     timeout_secs=cfg.async_timeout_secs,
-                    create_directories_asynchronously=False,
+                    create_directories_asynchronously=cfg.create_directories_asynchronously,
+                ),
+                file_options=ocp.options.FileOptions(
+                    skip_sync_file_validations=cfg.skip_sync_file_validations,
                 ),
                 # Explicitly wrapped in `_ShouldSaveFnPolicy`, otherwise
                 # `PreemptionCheckpointingPolicy` is auto injected
@@ -471,6 +493,7 @@ class OrbaxCheckpointer(BaseCheckpointer):
                 "state": ocp.PyTreeCheckpointHandler(
                     save_concurrent_gb=cfg.max_concurrent_save_gb,
                     restore_concurrent_gb=cfg.max_concurrent_restore_gb,
+                    copy_device_arrays_for_async_transfer=cfg.copy_device_arrays_for_async_transfer,
                 ),
             },
         )

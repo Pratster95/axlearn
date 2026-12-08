@@ -694,6 +694,7 @@ def get_trainer_config_fn(
     keep_every_n_steps: int = 50_000,
     save_every_n_steps: Optional[int] = None,
     init_state_builder: Optional[state_builder.Builder.Config] = None,
+    checkpointer: str = "",
 ) -> TrainerConfigFn:
     """Builds a TrainerConfigFn according to the model and input specs.
 
@@ -770,12 +771,43 @@ def get_trainer_config_fn(
             )
             cfg.evalers[name] = evaler_cfg
         # Summaries and checkpoints.
-        cfg.checkpointer.save_policy = config_for_function(every_n_steps_and_last_policy).set(
-            n=save_every_n_steps or min(eval_every_n_steps, 5_000),
-            max_step=max_step,
-        )
-        cfg.checkpointer.keep_every_n_steps = min(max_step, keep_every_n_steps)
-        cfg.checkpointer.keep_last_n = 3
+        calculated_save_every_n_steps = save_every_n_steps or min(eval_every_n_steps, 5_000)
+        if not checkpointer:
+            cfg.checkpointer.save_policy = config_for_function(every_n_steps_and_last_policy).set(
+                n=calculated_save_every_n_steps,
+                max_step=max_step,
+            )
+            cfg.checkpointer.keep_every_n_steps = min(max_step, keep_every_n_steps)
+            cfg.checkpointer.keep_last_n = 3
+        elif checkpointer in (
+            "OrbaxCheckpointer",
+            "OrbaxCheckpointerDeferred",
+            "OrbaxCheckpointerRP",
+        ):
+            # Lazy import to avoid requiring orbax for non-orbax configs.
+            # pylint: disable-next=import-outside-toplevel
+            from axlearn.common.checkpointer_orbax import OrbaxCheckpointer
+
+            ckpt_config: OrbaxCheckpointer.Config = OrbaxCheckpointer.default_config()
+            ckpt_config.save_policy = config_for_function(every_n_steps_and_last_policy).set(
+                n=calculated_save_every_n_steps,
+                max_step=max_step,
+            )
+            ckpt_config.keep_period = min(max_step, keep_every_n_steps)
+            ckpt_config.keep_last_n = 3
+            if checkpointer in ("OrbaxCheckpointerDeferred", "OrbaxCheckpointerRP"):
+                ckpt_config.create_directories_asynchronously = True
+                ckpt_config.skip_sync_file_validations = True
+                ckpt_config.skip_uncommitted_checkpoint = False
+            if checkpointer == "OrbaxCheckpointerRP":
+                ckpt_config.use_replica_parallel = True
+                ckpt_config.balance_arrays_across_replicas = True
+                ckpt_config.min_slice_bytes_for_replica_parallel = 1048576  # 1 MiB
+                ckpt_config.max_replicas_for_replica_parallel = 32
+                ckpt_config.enable_single_replica_ckpt_restoring = True
+            cfg.checkpointer = ckpt_config
+        else:
+            raise ValueError(f"Unsupported checkpointer mode: {checkpointer}")
         cfg.summary_writer.write_every_n_steps = min(eval_every_n_steps, 100)
         cfg.summary_writer.max_queue = 1000
         if len(mesh_axis_names) != len(mesh_shape):

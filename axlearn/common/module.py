@@ -770,7 +770,7 @@ def _wrap_method_with_auto_child_context(*, method_fn: Callable, method_name: st
             kwargs_types = {k: type(v) for k, v in kwargs.items()}
             new_exc = TypeError(
                 f"Type error when calling {self}.{method_fn} "
-                f"with args={args_types} and kwargs={kwargs_types}"
+                f"with args={args_types} and kwargs={kwargs_types}: {e}"
             )
             setattr(new_exc, "_handled", True)
             raise new_exc from e

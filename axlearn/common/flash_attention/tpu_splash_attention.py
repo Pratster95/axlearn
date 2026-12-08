@@ -47,6 +47,24 @@ from jax import ad_checkpoint, lax, tree_util
 from jax._src.pallas.mosaic import random as plrandom
 from jax.experimental import pallas as pl
 from jax.experimental.pallas import tpu as pltpu
+
+# Backward compatibility shims for modern JAX Pallas where pl.load/pl.store/pltpu.repeat were deprecated.
+if not hasattr(pl, "load"):
+    pl.load = lambda ref, idx, *args, **kwargs: ref[idx]
+
+if not hasattr(pl, "store"):
+    def _pallas_store(ref, idx, val, *args, **kwargs):
+        ref[idx] = val
+    pl.store = _pallas_store
+
+if not hasattr(pltpu, "repeat"):
+    def _pltpu_repeat(x, repeats, axis):
+        axis = axis % x.ndim
+        reps = [repeats if i == axis else 1 for i in range(x.ndim)]
+        return jnp.tile(x, reps)
+    pltpu.repeat = _pltpu_repeat
+
+
 from jax.experimental.pallas.ops.tpu.splash_attention import splash_attention_mask as mask_lib
 from jax.experimental.pallas.ops.tpu.splash_attention import (
     splash_attention_mask_info as mask_info_lib,
@@ -63,6 +81,25 @@ from jax.experimental.pallas.ops.tpu.splash_attention.splash_attention_kernel im
     from_head_minor,
     get_kernel_name,
 )
+
+
+def _get_kernel_name(block_metadata, *, is_mqa, save_residuals, is_segmented, phase):
+    try:
+        return get_kernel_name(
+            block_metadata,
+            is_mqa=is_mqa,
+            save_residuals=save_residuals,
+            is_segmented=is_segmented,
+            phase=phase,
+        )
+    except TypeError:
+        return get_kernel_name(
+            is_mqa=is_mqa,
+            save_residuals=save_residuals,
+            is_segmented=is_segmented,
+            phase=phase,
+        )
+
 
 partial = functools.partial
 DEFAULT_MASK_VALUE = -0.7 * float(np.finfo(np.dtype("float32")).max)
@@ -585,7 +622,7 @@ def _splash_attention_forward(
         out_shapes += [None]
         out_specs += [None]
 
-    kernel_name = get_kernel_name(
+    kernel_name = _get_kernel_name(
         dataclasses.asdict(block_sizes),
         is_mqa=is_mqa,
         save_residuals=save_residuals,
@@ -1087,7 +1124,7 @@ def _splash_attention_bwd_dq(
     )
     num_scalar_prefetch = 3
 
-    kernel_name = get_kernel_name(
+    kernel_name = _get_kernel_name(
         dict(
             block_q_dq=bq,
             block_kv_dq=bkv,
@@ -1682,7 +1719,7 @@ def _splash_attention_bwd_dkv(
     )
     num_scalar_prefetch = 4
 
-    kernel_name = get_kernel_name(
+    kernel_name = _get_kernel_name(
         dict(
             block_q_dkv=bq,
             block_kv_dkv=bkv,

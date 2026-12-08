@@ -401,7 +401,7 @@ def get_trainer_kwargs(
             ),
             learner_kwargs=dict(peak_lr=3e-4, weight_decay=0.1),
             max_sequence_length=max_sequence_length,
-            train_batch_size=train_batch_size,
+            train_batch_size=32,
             max_step=max_step,
             mesh_shape=mesh_shape_from_axes(data=-1, fsdp=8),
             mesh_rules=(
@@ -467,6 +467,25 @@ def get_trainer_kwargs(
                                     ),
                                 }
                             ),
+                        ],
+                    ),
+                ),
+                (
+                    "(tpu-v6e-16|tpu-v6e-16-.*)",
+                    ChainConfigModifier.default_config().set(
+                        config_modifiers=[
+                            MeshShapeModifier.default_config().set(
+                                mesh_shape=mesh_shape_from_axes(fsdp=16, data=-1)
+                            ),
+                            RematSpecModifier.default_config().set(
+                                remat_policies={
+                                    "model.decoder.transformer.layer": RematSpec(
+                                        prevent_cse=False,
+                                        policy=offload_attention_proj_policy,
+                                    ),
+                                }
+                            ),
+                            V6eFlashConfigModifier.default_config(),
                         ],
                     ),
                 ),
@@ -1141,6 +1160,28 @@ def trainer_configs(
             ),
             **kwargs,
         )
+        for orbax_suffix, ckpt_mode in (
+            ("-orbax", "OrbaxCheckpointer"),
+            ("-orbax-deferred", "OrbaxCheckpointerDeferred"),
+            ("-orbax-rp", "OrbaxCheckpointerRP"),
+        ):
+            orbax_kwargs = dict(kwargs)
+            orbax_kwargs["save_every_n_steps"] = 5
+            orbax_kwargs["max_step"] = 30
+            # pylint: disable-next=unexpected-keyword-arg,missing-kwoa
+            config_map[f"{config_name}{orbax_suffix}"] = get_trainer_config_fn(
+                train_input_source=train_input_source(
+                    vocab_size=vocab_size,
+                    max_sequence_length=max_sequence_length,
+                ),
+                evalers=evaler_config_dict(
+                    eval_input_sources(
+                        vocab_size=vocab_size, max_sequence_length=max_sequence_length
+                    ),
+                ),
+                checkpointer=ckpt_mode,
+                **orbax_kwargs,
+            )
 
         def make_fp8_config(base_config_name: str) -> SpmdTrainer.Config:
             """Make a FP8 variant of the base config.

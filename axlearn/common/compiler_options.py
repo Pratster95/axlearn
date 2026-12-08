@@ -106,16 +106,17 @@ def default_xla_options(
         # Collective fusions are mutually exclusive with SparseCore offloading. We enable allgather
         # fusion and allreduce SC offloading by default.
         options.update(
-            xla_tpu_enable_async_collective_fusion_fuse_all_gather="true",
+            # Continuation fusion for AllGather is not supported on v6e (only on v5p).
+            xla_tpu_enable_async_collective_fusion_fuse_all_gather="false",
             # Allreduce SparseCore offloading leads to quality discrepancy on v6e in JAX 0.6.2.
             # TODO(changlan): Review and enable it later.
             # xla_tpu_enable_sparse_core_collective_offload_all_reduce="true",
         )
 
         options.update(
-            # Improved performance for v6e.
-            xla_tpu_enable_async_collective_fusion="true",
-            xla_tpu_enable_async_collective_fusion_multiple_steps="true",
+            # Disable async collective fusion on v6e to prevent continuation fusion errors.
+            xla_tpu_enable_async_collective_fusion="false",
+            xla_tpu_enable_async_collective_fusion_multiple_steps="false",
             xla_tpu_overlap_compute_collective_tc="true",
             xla_enable_async_all_gather="true",
             # Host offloading flags
